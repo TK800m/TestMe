@@ -346,6 +346,12 @@ class Api(private val store: Store, private val app: App, private val go2rtc: St
                 val ring = dev().learnRing()
                 json(ex, 200, status().put("learned", ring ?: JSONObject.NULL))
             }
+            path == "/api/diagnose" -> {
+                val d = dev()
+                val report = nl.tapo.deurbel.core.Diagnostics.run(d.host, app.password ?: "",
+                    CameraHttps(d.ds.getString("cert_pin")) { d.ds.putString("cert_pin", it) })
+                json(ex, 200, JSONObject().put("report", report))
+            }
             path == "/api/power" -> json(ex, 200, dev().client().power().toJson())
             path == "/api/days" -> {
                 val end = Calendar.getInstance(); val start = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -90) }

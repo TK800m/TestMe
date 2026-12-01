@@ -140,6 +140,7 @@ fun LiveScreen(onSelectDevice: (String) -> Unit = {}, onOpenClips: () -> Unit = 
     var power by remember { mutableStateOf<PowerInfo?>(null) }
     var showReplies by remember { mutableStateOf(false) }
     var showDnd by remember { mutableStateOf(false) }
+    var showDiag by remember { mutableStateOf(false) }
     var dndUntil by remember { mutableLongStateOf(prefs.dndUntil) }
     var notify by remember { mutableStateOf(prefs.notifications) }
     val visitor = remember { VisitorAudio() }
@@ -208,7 +209,8 @@ fun LiveScreen(onSelectDevice: (String) -> Unit = {}, onOpenClips: () -> Unit = 
                 LiveState.Paused -> Overlay(Icons.Filled.BatteryFull, "Live beeld gepauzeerd om energie te besparen", "Verder kijken") {
                     haptic(false); state = LiveState.Connecting; attempt++
                 }
-                LiveState.Error -> Overlay(Icons.Filled.WifiOff, "${dev?.name ?: "Apparaat"} reageert niet. $error", "Opnieuw proberen") {
+                LiveState.Error -> Overlay(Icons.Filled.WifiOff, "${dev?.name ?: "Apparaat"} reageert niet. $error", "Opnieuw proberen",
+                    secondary = "Details" to { showDiag = true }) {
                     haptic(false); Camera.reset(); attempt++
                 }
                 LiveState.Live -> {}
@@ -285,6 +287,7 @@ fun LiveScreen(onSelectDevice: (String) -> Unit = {}, onOpenClips: () -> Unit = 
         Spacer(Modifier.height(24.dp))
     }
 
+    if (showDiag) DiagnosticsDialog(prefs.currentId) { showDiag = false }
     if (showReplies) ReplySheet(onDismiss = { showReplies = false })
     if (showDnd) DndSheet(dndUntil, onDismiss = { showDnd = false }) { until ->
         showDnd = false
@@ -328,7 +331,7 @@ private fun SoundBars() {
 }
 
 @Composable
-private fun Overlay(icon: ImageVector, text: String, action: String, onAction: () -> Unit) {
+private fun Overlay(icon: ImageVector, text: String, action: String, secondary: Pair<String, () -> Unit>? = null, onAction: () -> Unit) {
     Column(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.72f)).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(icon, null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(34.dp))
@@ -336,6 +339,7 @@ private fun Overlay(icon: ImageVector, text: String, action: String, onAction: (
         Text(text, color = Color.White, textAlign = TextAlign.Center)
         Spacer(Modifier.height(12.dp))
         Button(onClick = onAction) { Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(6.dp)); Text(action) }
+        secondary?.let { (label, fn) -> androidx.compose.material3.TextButton(onClick = fn) { Text(label, color = Color.White) } }
     }
 }
 

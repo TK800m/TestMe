@@ -46,21 +46,42 @@ class MediaSession(
     private val parts = LinkedBlockingQueue<Any>(2048)
     private val writeLock = Any()
 
+    /** What happened while logging in to the media port (no secrets), for diagnostics. */
+    val log = StringBuilder()
+    @Volatile var challenge: String? = null
+        private set
+
     fun start(windowSize: Int = 500) {
         this.windowSize = windowSize
-        try {
-            connectAndAuth(if (preferSha256) "sha" else "md5")
-        } catch (e: HttpStatus) {
-            if (e.code != 401) throw e
-            closeQuietly()
-            connectAndAuth(if (preferSha256) "md5" else "sha")
+        // The media port picks its own password hash (encrypt_type), independent of the
+        // control login. Try the advertised one first, then the other, then stop: repeated
+        // wrong logins make the doorbell block us for a while.
+        val first = if (preferSha256) "sha" else "md5"
+        val order = listOf(first, if (first == "sha") "md5" else "sha")
+        var last: Exception? = null
+        for ((i, hash) in order.withIndex()) {
+            try {
+                connectAndAuth(hash, advertisedFirst = i == 0)
+                last = null
+                break
+            } catch (e: HttpStatus) {
+                last = e
+                closeQuietly()
+                if (e.code != 401) break
+            }
         }
+        last?.let { throw it }
         Thread({ readLoop() }, "tapo-media").apply { isDaemon = true; start() }
     }
 
-    private class HttpStatus(val code: Int) : IOException("Media-poort antwoordde met HTTP $code")
+    private class HttpStatus(val code: Int) : IOException(
+        if (code == 401) "De deurbel weigert de inlog voor beeld en geluid (HTTP 401). Tik op 'Details' voor meer informatie."
+        else "Media-poort antwoordde met HTTP $code")
 
-    private fun connectAndAuth(firstHash: String) {
+    private fun digest(algo: String, s: String): String =
+        if (algo.startsWith("SHA-256")) Hashes.hex(Hashes.sha256(s.toByteArray())) else Hashes.md5Hex(s)
+
+    private fun connectAndAuth(requested: String, advertisedFirst: Boolean) {
         socket = Socket()
         socket.connect(InetSocketAddress(host, port), 8000)
         socket.soTimeout = 15000
@@ -74,24 +95,32 @@ class MediaSession(
         )
         writeHead("POST /stream HTTP/1.1", baseHeaders)
         val (status1, h1) = readHttpHead()
-        if (status1 != 401) throw HttpStatus(status1)
+        if (status1 != 401) { log.append("eerste antwoord: HTTP $status1\n"); throw HttpStatus(status1) }
         val wwwAuth = h1["WWW-Authenticate"] ?: throw IOException("Geen authenticatie-uitdaging")
         val auth = parseAuth(wwwAuth.substringAfter(' '))
-        val hash = if (auth["encrypt_type"] == "3" && firstHash == "sha") "sha" else firstHash
+        challenge = auth.filterKeys { it != "nonce" && it != "opaque" }.entries.joinToString(", ") { "${it.key}=${it.value}" }
+        // the challenge itself says which password hash it wants (pytapo does the same)
+        val hash = when {
+            advertisedFirst && auth["encrypt_type"] == "3" -> "sha"
+            advertisedFirst && auth["encrypt_type"] == null && !preferSha256 -> "md5"
+            else -> requested
+        }
         val hashed = if (hash == "sha") Hashes.sha256HexUpper(cloudPassword) else Hashes.md5HexUpper(cloudPassword)
+        val algo = (auth["algorithm"] ?: "MD5").uppercase()
         val realm = auth["realm"] ?: ""
         val nonce = auth["nonce"] ?: ""
         val cnonce = Hashes.hex(Hashes.randomBytes(24))
         val nc = "00000001"
         val qop = "auth"
-        val ha1 = Hashes.md5Hex("admin:$realm:$hashed")
-        val ha2 = Hashes.md5Hex("POST:/stream")
-        val response = Hashes.md5Hex("$ha1:$nonce:$nc:$cnonce:$qop:$ha2")
-        val authorization = StringBuilder("Digest username=\"admin\",realm=\"$realm\",uri=\"/stream\",algorithm=MD5,")
+        val ha1 = digest(algo, "admin:$realm:$hashed")
+        val ha2 = digest(algo, "POST:/stream")
+        val response = digest(algo, "$ha1:$nonce:$nc:$cnonce:$qop:$ha2")
+        val authorization = StringBuilder("Digest username=\"admin\",realm=\"$realm\",uri=\"/stream\",algorithm=${if (algo.startsWith("SHA-256")) "SHA-256" else "MD5"},")
             .append("nonce=\"$nonce\",nc=$nc,cnonce=\"$cnonce\",qop=$qop,response=\"$response\"")
         auth["opaque"]?.let { authorization.append(",opaque=\"$it\"") }
         writeHead("POST /stream HTTP/1.1", LinkedHashMap(baseHeaders).apply { put("Authorization", authorization.toString()) })
         val (status2, h2) = readHttpHead()
+        log.append("wachtwoord-hash ${if (hash == "sha") "SHA256" else "MD5"}, digest $algo → HTTP $status2\n")
         if (status2 != 200) throw HttpStatus(status2)
         h2["Content-Type"]?.split(";")?.map { it.trim() }?.firstOrNull { it.startsWith("boundary=") }
             ?.let { deviceBoundary = it.substringAfter("=").toByteArray() }

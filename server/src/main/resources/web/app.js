@@ -487,6 +487,8 @@ function renderDevice() {
         <input type="checkbox" class="toggle" id="dv-rec" ${d.eventsOnly ? 'checked' : ''} ${d.eventsOnly === null ? 'disabled' : ''}></label>
       <button class="row" id="dv-zones"><span class="ico-wrap blue">${icon('zone')}</span>
         <div class="grow"><b>Detectiezones</b><span>Alleen in deze zones reageren</span></div>${icon('chevronRight', 'chev')}</button>
+      <button class="row" id="dv-diag"><span class="ico-wrap grey">${icon('wifiOff')}</span>
+        <div class="grow"><b>Verbinding testen</b><span id="dv-diag-sub">Controleert inloggen, beeld en geluid</span></div>${icon('chevronRight', 'chev')}</button>
       <button class="row" id="dv-fw"><span class="ico-wrap grey">${icon('download')}</span>
         <div class="grow"><b>Software</b><span>Zoeken naar updates</span></div>${icon('chevronRight', 'chev')}</button>
     </div>
@@ -535,6 +537,14 @@ function renderDevice() {
   };
   $('#dv-zones').onclick = () => openZones(d);
   $('#dv-fw').onclick = () => openFirmware(d.id);
+  $('#dv-diag').onclick = async () => {
+    buzz(); $('#dv-diag-sub').textContent = 'Bezig met testen… (± 15 seconden)';
+    try {
+      const r = await api(`/api/diagnose?dev=${d.id}`);
+      $('#dv-diag-sub').textContent = r.report.split('\n').find((l) => l.includes('MISLUKT')) || 'Alles OK';
+      toast('Testresultaat klaar', 'Kopiëren', () => navigator.clipboard && navigator.clipboard.writeText(r.report).then(() => toast('Gekopieerd')));
+    } catch (e) { $('#dv-diag-sub').textContent = e.message; }
+  };
   if ($('#dv-learn')) $('#dv-learn').onclick = () => learnRing(d);
   $('#dv-remove').onclick = async () => {
     if (!confirm(`${d.name} verwijderen uit de app? Op het apparaat zelf verandert niets.`)) return;

@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.BatteryFull
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -84,6 +85,7 @@ fun DeviceScreen(devId: String, onBack: () -> Unit, onChanged: () -> Unit) {
     var fwNew by remember { mutableStateOf<String?>(null) }
     var fwBusy by remember { mutableStateOf(false) }
     var fwConfirm by remember { mutableStateOf(false) }
+    var diag by remember { mutableStateOf(false) }
 
     if (zones) { ZoneEditor(devId, d.isDoorbell) { zones = false }; return }
 
@@ -139,6 +141,7 @@ fun DeviceScreen(devId: String, onBack: () -> Unit, onChanged: () -> Unit) {
                 run(if (on) "Neemt alleen nog op bij gebeurtenissen" else "Neemt continu op", { it.setRecordEventsOnly(on) }) { eventsOnly = on }
             }
             SettingRow(Icons.Filled.CropFree, Palette.Blue, "Detectiezones", "Alleen in deze zones reageren", onClick = { zones = true })
+            SettingRow(Icons.Filled.NetworkCheck, Palette.Grey, "Verbinding testen", "Controleert inloggen, beeld en geluid", onClick = { diag = true })
             SettingRow(Icons.Filled.SystemUpdate, Palette.Grey, "Software",
                 fwText ?: "Zoeken naar updates", divider = false, onClick = {
                     if (fwBusy) return@SettingRow
@@ -243,6 +246,7 @@ fun DeviceScreen(devId: String, onBack: () -> Unit, onChanged: () -> Unit) {
         Spacer(Modifier.height(24.dp))
     }
 
+    if (diag) DiagnosticsDialog(devId) { diag = false }
     if (rename) {
         var name by remember { mutableStateOf(d.name) }
         AlertDialog(onDismissRequest = { rename = false }, title = { Text("Naam wijzigen") },

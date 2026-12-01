@@ -122,6 +122,8 @@ object LivePlayer {
             .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
         return ProgressiveMediaSource.Factory(factory, extractors)
             .setContinueLoadingCheckIntervalBytes(16 * 1024)
+            // don't hammer the doorbell with logins: repeated failures make it block us
+            .setLoadErrorHandlingPolicy(androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy(0))
             .createMediaSource(MediaItem.fromUri("tapo://live"))
     }
 }
