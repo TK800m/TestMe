@@ -85,6 +85,7 @@ class App(val store: Store, private val dataDir: File, private val go2rtc: Strin
     fun addDevice(ip: String, pw: String, name: String?): JSONObject {
         if (deviceList().any { it.getString("host") == ip }) throw HttpError(400, "Dit apparaat is al gekoppeld")
         var pin: String? = null
+        nl.tapo.deurbel.core.Guard.clear(ip)
         val c = TapoClient(ip, pw, CameraHttps(null) { pin = it })
         val info = c.deviceInfo()
         val id = "d" + (1 + (deviceList().maxOfOrNull { it.getString("id").removePrefix("d").toIntOrNull() ?: 0 } ?: 0))
@@ -348,8 +349,9 @@ class Api(private val store: Store, private val app: App, private val go2rtc: St
             }
             path == "/api/diagnose" -> {
                 val d = dev()
+                d.reset()
                 val report = nl.tapo.deurbel.core.Diagnostics.run(d.host, app.password ?: "",
-                    CameraHttps(d.ds.getString("cert_pin")) { d.ds.putString("cert_pin", it) })
+                    CameraHttps(d.ds.getString("cert_pin")) { d.ds.putString("cert_pin", it) }, d.ds.getString("method")) { d.ds.putString("method", it) }
                 json(ex, 200, JSONObject().put("report", report))
             }
             path == "/api/power" -> json(ex, 200, dev().client().power().toJson())

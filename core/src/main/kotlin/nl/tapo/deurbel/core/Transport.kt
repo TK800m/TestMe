@@ -70,6 +70,7 @@ class LegacyTransport(
 
     @Synchronized
     private fun login() {
+        Guard.check(host)
         cnonce = Hashes.nonceHex(16)
         if (isSecure()) {
             val first = post(baseUrl, JSONObject().put("method", "login").put(
@@ -84,7 +85,7 @@ class LegacyTransport(
             useSha = when (confirm) {
                 withSha -> true
                 withMd5 -> false
-                else -> throw TapoException(-40411, "Onjuist wachtwoord (TP-Link account wachtwoord)")
+                else -> { Guard.authRefused(host); throw TapoException(-40411, "Onjuist wachtwoord (TP-Link account wachtwoord)") }
             }
             val digest = Hashes.sha256HexUpper(hashed() + cnonce + nonce)
             val second = post(baseUrl, JSONObject().put("method", "login").put(
@@ -113,7 +114,7 @@ class LegacyTransport(
     private fun checkLockout(res: JSONObject) {
         val d = res.optJSONObject("result")?.optJSONObject("data") ?: res.optJSONObject("data")
         val left = d?.optInt("sec_left") ?: 0
-        if (left > 0) throw TapoException(-40404, "Deurbel tijdelijk geblokkeerd, probeer over $left seconden opnieuw")
+        if (left > 0 || res.optInt("error_code") == -40404) { Guard.lockout(host, left); Guard.check(host) }
     }
 
     private fun token(type: String, nonce: String): ByteArray {
@@ -154,7 +155,7 @@ class LegacyTransport(
             } catch (e: CameraHttps.PinMismatch) {
                 throw e
             } catch (e: TapoException) {
-                if (e.code == -40411 || e.code == -40404) throw e
+                if (e.code == -40411 || e.code == -40404 || e.code == -40401) throw e
                 lastError = e
                 stok = null; seq = null
                 if (attempt == 0) Thread.sleep(500)
@@ -182,7 +183,6 @@ class TpapTransport(
     private var nonce: ByteArray? = null
     private var seq = 0L
     private var expiresAt = 0L
-    private var passcodeIndex: Int? = null
 
     override val preferSha256 = true
     private val baseUrl get() = "https://$host"
@@ -198,28 +198,35 @@ class TpapTransport(
     private fun loggedIn() = stok != null && System.currentTimeMillis() < expiresAt
 
     private fun login() {
-        val passcodes = listOf(Hashes.md5Hex(password), Hashes.sha256HexUpper(password))
-        val order = passcodeIndex?.let { listOf(it, it) } ?: passcodes.indices.toList()
-        var last: Exception? = null
-        for ((n, idx) in order.withIndex()) {
-            if (n > 0 && idx == order[n - 1]) Thread.sleep(2000)
-            try {
-                loginWith(passcodes[idx]); passcodeIndex = idx; return
-            } catch (e: TapoException) {
-                last = e
-                if (e.code != -40401) throw e
+        Guard.check(host)
+        try {
+            loginWith()
+        } catch (e: TapoException) {
+            when (e.code) {
+                -40404 -> {}
+                -40401, -40411 -> { Guard.authRefused(host); throw TapoException(-40411,
+                    "Wachtwoord geweigerd. Controleer je TP-Link wachtwoord en zet in de Tapo-app 'Compatibiliteit met derden' aan") }
             }
+            throw e
         }
-        throw TapoException(-40411, "Onjuist wachtwoord (TP-Link account wachtwoord)").also { it.initCause(last) }
     }
 
-    private fun loginWith(passcode: String) {
+    /**
+     * One attempt only: every wrong passcode counts towards the device's lockout.
+     * Passcode md5(password), or SHA-256 based when the device asks for it via extra_crypt.
+     */
+    private fun loginWith() {
         val userRandom = Base64.getEncoder().encodeToString(Hashes.randomBytes(32))
         val reg = postLogin(JSONObject().put("sub_method", "pake_register").put("username", username())
             .put("user_random", userRandom).put("cipher_suites", JSONArray().put(1))
             .put("encryption", JSONArray().put("aes_128_ccm")).put("passcode_type", "userpw"))
-        val result = reg.optJSONObject("result") ?: throw TapoException(reg.optInt("error_code"), "pake_register mislukt")
-        val credential = Spake2pClient.applyExtraCrypt(passcode, result.optJSONObject("extra_crypt"))
+        val regCode = reg.optInt("error_code")
+        if (regCode == -40404 || regCode == -40408) { Guard.lockout(host, reg.optJSONObject("data")?.optInt("sec_left") ?: 0); Guard.check(host) }
+        val result = reg.optJSONObject("result")?.takeIf { regCode == 0 }
+            ?: throw TapoException(regCode, "pake_register mislukt ($regCode)")
+        val extra = result.optJSONObject("extra_crypt")
+        val passcode = if (extra != null && extra.length() > 0) Hashes.sha256HexUpper(password) else Hashes.md5Hex(password)
+        val credential = Spake2pClient.applyExtraCrypt(passcode, extra)
         val client = Spake2pClient(result, userRandom, credential, BigInteger(1, Hashes.randomBytes(32)))
         val enc = Base64.getEncoder()
         val share = postLogin(JSONObject().put("sub_method", "pake_share")
@@ -228,8 +235,9 @@ class TpapTransport(
         if (sr == null) {
             val left = listOf(share.optJSONObject("error_info"), share.optJSONObject("data"))
                 .mapNotNull { it?.optInt("sec_left") }.maxOrNull() ?: 0
-            if (left > 0) throw TapoException(-40404, "Deurbel tijdelijk geblokkeerd, probeer over $left seconden opnieuw")
-            throw TapoException(share.optInt("error_code"), "pake_share mislukt (${share.optInt("error_code")})")
+            val code = share.optInt("error_code")
+            if (left > 0 || code == -40404 || code == -40408) { Guard.lockout(host, left); Guard.check(host) }
+            throw TapoException(code, "pake_share mislukt ($code)")
         }
         if (!client.deviceConfirmOk(Base64.getDecoder().decode(sr.getString("dev_confirm"))))
             throw TapoException(null, "Deurbel kon niet worden geverifieerd")
@@ -281,7 +289,7 @@ class TpapTransport(
                 return roundTrip(payload)
             } catch (e: TapoException) {
                 stok = null
-                if (attempt == 1 || (e.code != -40401 && e.code != -40421)) throw e
+                if (attempt == 1 || (e.code != -40401 && e.code != -40421) || Guard.blockedUntil(host) != null) throw e
             } catch (e: java.io.IOException) {
                 stok = null
                 if (attempt == 1) throw e
@@ -311,10 +319,11 @@ class TpapTransport(
             return (0 until enc.length()).any { enc.optString(it) == "3" }
         }
 
-        fun rejectsLegacy(host: String, https: CameraHttps): Boolean = try {
+        /** Error code of an "encrypt_type 3" login probe (-40211 = device only speaks TPAP). */
+        fun legacyProbe(host: String, https: CameraHttps): Int? = try {
             val body = JSONObject().put("method", "login").put("params", JSONObject().put("encrypt_type", "3")
                 .put("username", "admin").put("cnonce", Hashes.nonceHex(16))).toString()
-            JSONObject(https.post("https://$host/", body.toByteArray(), headers(host, "application/json")).text).optInt("error_code") == -40211
-        } catch (e: Exception) { false }
+            JSONObject(https.post("https://$host/", body.toByteArray(), headers(host, "application/json")).text).optInt("error_code")
+        } catch (e: CameraHttps.PinMismatch) { throw e } catch (e: Exception) { null }
     }
 }

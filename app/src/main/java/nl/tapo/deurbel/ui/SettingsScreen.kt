@@ -254,7 +254,7 @@ fun SettingsScreen(
     }
 
     if (editPw) PasswordDialog(onDismiss = { editPw = false }) { pw ->
-        prefs.password = pw; Camera.reset(); DoorbellService.restart(ctx); editPw = false; version++
+        prefs.password = pw; prefs.devices.forEach { nl.tapo.deurbel.core.Guard.clear(it.host) }; Camera.reset(); DoorbellService.restart(ctx); editPw = false; version++
         scope.launch { snackbar.showSnackbar("Wachtwoord opgeslagen") }
         if (prefs.devices.isEmpty()) adding = true
     }

@@ -13,20 +13,49 @@ data class DetectionEvent(val startTime: Long, val endTime: Long, val type: Stri
  * Local control API of a Tapo camera/doorbell. Uses the TP-Link (cloud) account
  * password with the built-in "admin" user, like the Tapo app does on the LAN.
  */
-class TapoClient(val host: String, private val cloudPassword: String, private val https: CameraHttps) {
+class TapoClient(
+    val host: String,
+    private val cloudPassword: String,
+    private val https: CameraHttps,
+    /** Login method that worked last time ("tpap"/"legacy"), so we don't need to probe again. */
+    private val methodHint: String? = null,
+    private val onMethod: (String) -> Unit = {},
+) {
 
     private val transport: Transport by lazy { chooseTransport() }
+
+    /** Login method in use: "tpap" or "legacy". */
+    var method: String? = null
+        private set
     private var userId: String? = null
     private var timeCorrection: Long? = null
 
     private fun chooseTransport(): Transport {
+        Guard.check(host)
         val disc = TpapTransport.discover(host, https)
         val tpap = TpapTransport.tpapFromDiscover(disc)
-        return if (tpap != null || (!TpapTransport.legacyOffered(disc) && TpapTransport.rejectsLegacy(host, https))) {
-            TpapTransport(host, cloudPassword, https, tpap)
-        } else {
-            LegacyTransport(host, cloudPassword, https)
+        val useTpap = when {
+            tpap != null -> true
+            TpapTransport.legacyOffered(disc) -> false
+            else -> when (TpapTransport.legacyProbe(host, https)) {
+                // newer firmware no longer answers "discover" (e.g. -40401) but refuses the old login
+                -40211 -> true
+                -40413 -> false
+                -40404, -40408 -> { Guard.lockout(host, 0); Guard.check(host); false }
+                else -> methodHint == "tpap"
+            }
         }
+        val m = if (useTpap) "tpap" else "legacy"
+        method = m
+        return if (useTpap) TpapTransport(host, cloudPassword, https, tpap) else LegacyTransport(host, cloudPassword, https)
+    }
+
+    /** Call after a successful request so the method is remembered. */
+    private var remembered = false
+    private fun remember() {
+        if (remembered) return
+        remembered = true
+        method?.let { if (it != methodHint) try { onMethod(it) } catch (_: Exception) {} }
     }
 
     val preferSha256: Boolean get() = transport.preferSha256
@@ -37,6 +66,7 @@ class TapoClient(val host: String, private val cloudPassword: String, private va
         val req = JSONObject().put("method", "multipleRequest")
             .put("params", JSONObject().put("requests", JSONArray().put(inner)))
         val res = transport.send(req)
+        remember()
         val top = res.optInt("error_code", 0)
         if (top != 0) throw TapoException(top, describe(top))
         val r = res.optJSONObject("result")?.optJSONArray("responses")?.optJSONObject(0)

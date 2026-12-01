@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import nl.tapo.deurbel.Camera
 import nl.tapo.deurbel.Prefs
 import nl.tapo.deurbel.core.CameraHttps
 import nl.tapo.deurbel.core.Diagnostics
@@ -36,7 +37,8 @@ fun DiagnosticsDialog(devId: String?, onDismiss: () -> Unit) {
         report = withContext(Dispatchers.IO) {
             try {
                 val p = Prefs(ctx, devId)
-                Diagnostics.run(p.host, p.password, CameraHttps(p.certPin) { Prefs(ctx, devId).certPin = it }) +
+                Camera.reset(devId)
+                Diagnostics.run(p.host, p.password, CameraHttps(p.certPin) { Prefs(ctx, devId).certPin = it }, p.method) { Prefs(ctx, devId).method = it } +
                     "App: ${ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName}"
             } catch (e: Exception) { "Test mislukt: ${e.message}" }
         }

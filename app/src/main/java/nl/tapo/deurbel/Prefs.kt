@@ -76,6 +76,11 @@ class Prefs(context: Context, private val devId: String? = null) {
         get() = sp.getString(k("pin"), null)
         set(v) = sp.edit().putString(k("pin"), v).apply()
 
+    /** Login method that worked last time ("tpap"/"legacy"). */
+    var method: String?
+        get() = sp.getString(k("method"), null)
+        set(v) = sp.edit().putString(k("method"), v).apply()
+
     var notifications: Boolean
         get() = sp.getBoolean("notify", true)
         set(v) = sp.edit().putBoolean("notify", v).apply()

@@ -51,7 +51,7 @@ class Device(
     fun client(): TapoClient {
         client?.let { return it }
         val https = CameraHttps(ds.getString("cert_pin")) { ds.putString("cert_pin", it) }
-        return TapoClient(host, password, https).also {
+        return TapoClient(host, password, https, ds.getString("method")) { ds.putString("method", it) }.also {
             client = it
             try {
                 val info = it.deviceInfo()
@@ -79,6 +79,7 @@ class Device(
     private fun loop() {
         val seen = HashMap<String, Long>()
         var primed = false
+        var failures = 0
         while (running) {
             try {
                 val c = client()
@@ -101,12 +102,18 @@ class Device(
                 if (System.currentTimeMillis() - lastPowerCheck > powerEvery) { lastPowerCheck = System.currentTimeMillis(); checkPower(c) }
                 status = "Verbonden"
                 lastOk = System.currentTimeMillis()
+                failures = 0
                 Thread.sleep(if (onBattery) 60_000 else 2500)
             } catch (e: Exception) {
                 status = "Geen verbinding: ${e.message}"
                 Log.w("$name: ${e.message}")
-                if (e is TapoException) reset()
-                Thread.sleep(if (onBattery) 120_000 else 10_000)
+                // never retry during a lockout and wait longer after every failure:
+                // repeated refused logins are what make the device block us
+                val base = if (onBattery) 120_000L else 10_000L
+                val wait = nl.tapo.deurbel.core.Guard.blockedUntil(host)?.let { maxOf(base, it - System.currentTimeMillis() + 5_000) }
+                    ?: minOf(base shl minOf(failures, 6), 15 * 60_000L)
+                failures++
+                Thread.sleep(wait)
             }
         }
     }

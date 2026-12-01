@@ -21,7 +21,7 @@ object Camera {
         val k = dev.host + "\u0000" + p.password
         clients[dev.id]?.takeIf { it.first == k }?.let { return it.second }
         val https = CameraHttps(p.certPin) { fp -> Prefs(context, dev.id).certPin = fp }
-        val c = TapoClient(dev.host, p.password, https)
+        val c = TapoClient(dev.host, p.password, https, p.method) { m -> Prefs(context, dev.id).method = m }
         clients[dev.id] = k to c
         return c
     }
@@ -45,6 +45,12 @@ object Camera {
     fun applyAutoUpdate(context: Context, c: TapoClient) {
         val p = Prefs(context)
         try { c.setAutoUpgrade(p.autoUpdate, p.autoUpdateTime) } catch (_: Exception) {}
+    }
+
+    /** Seconds to wait before the next automatic attempt: the device's block, or a growing pause. */
+    fun backoffMs(host: String, failures: Int, base: Long): Long {
+        nl.tapo.deurbel.core.Guard.blockedUntil(host)?.let { return maxOf(base, it - System.currentTimeMillis() + 5_000) }
+        return minOf(base shl minOf(failures, 6), 15 * 60_000L)
     }
 
     fun friendly(e: Throwable): String {

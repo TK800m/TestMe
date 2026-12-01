@@ -53,29 +53,24 @@ class MediaSession(
 
     fun start(windowSize: Int = 500) {
         this.windowSize = windowSize
-        // The media port picks its own password hash (encrypt_type), independent of the
-        // control login. Try the advertised one first, then the other, then stop: repeated
-        // wrong logins make the doorbell block us for a while.
+        // One attempt with the hash the media port asks for (encrypt_type): every refused
+        // login counts towards the device's lockout, so never loop over variants.
+        Guard.check(host)
         val first = if (preferSha256) "sha" else "md5"
-        val order = listOf(first, if (first == "sha") "md5" else "sha")
         var last: Exception? = null
-        for ((i, hash) in order.withIndex()) {
-            try {
-                connectAndAuth(hash, advertisedFirst = i == 0)
-                last = null
-                break
-            } catch (e: HttpStatus) {
-                last = e
-                closeQuietly()
-                if (e.code != 401) break
-            }
+        try {
+            connectAndAuth(first, advertisedFirst = true)
+        } catch (e: HttpStatus) {
+            last = e
+            closeQuietly()
+            if (e.code == 401) Guard.authRefused(host)
         }
         last?.let { throw it }
         Thread({ readLoop() }, "tapo-media").apply { isDaemon = true; start() }
     }
 
     private class HttpStatus(val code: Int) : IOException(
-        if (code == 401) "De deurbel weigert de inlog voor beeld en geluid (HTTP 401). Tik op 'Details' voor meer informatie."
+        if (code == 401) "De deurbel weigert de inlog voor beeld en geluid (HTTP 401). Zet in de Tapo-app 'Compatibiliteit met derden' aan (of uit en weer aan) en herstart de deurbel."
         else "Media-poort antwoordde met HTTP $code")
 
     private fun digest(algo: String, s: String): String =

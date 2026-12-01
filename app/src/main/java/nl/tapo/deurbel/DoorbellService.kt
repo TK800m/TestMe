@@ -118,6 +118,7 @@ class DoorbellService : Service() {
         var primed = false
         var lastPowerCheck = 0L
         var configured = false
+        var failures = 0
         while (scope.isActive) {
             try {
                 val c = Camera.client(this, d.id)
@@ -152,6 +153,7 @@ class DoorbellService : Service() {
                 val powerEvery = if (onBattery(d)) 30 * 60_000 else 5 * 60_000
                 if (System.currentTimeMillis() - lastPowerCheck > powerEvery) { lastPowerCheck = System.currentTimeMillis(); checkPower(d, c) }
                 devStatus[d.id] = "ok"
+                failures = 0
                 updateStatus()
                 // battery cameras sleep: asking every few seconds would drain them
                 delay(if (onBattery(d)) 60_000 else POLL_MS)
@@ -159,8 +161,10 @@ class DoorbellService : Service() {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 devStatus[d.id] = "${d.name}: ${Camera.friendly(e)}"
                 updateStatus()
-                if (e is nl.tapo.deurbel.core.TapoException) Camera.reset(d.id)
-                delay(if (onBattery(d)) 120_000 else 10_000)
+                // wait longer after every failure and never during a lockout: retrying a
+                // refused login is what makes the device block us
+                failures++
+                delay(Camera.backoffMs(d.host, failures - 1, if (onBattery(d)) 120_000 else 10_000))
             }
         }
     }
